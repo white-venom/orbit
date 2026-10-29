@@ -268,6 +268,7 @@ if ($script:DoctorTestFolders) {
     function Stop-DoctorProcess { param([int]$Id, [datetime]$StartUtc) return $false }
     function Get-DoctorMonitorPid { param([string]$Name) return 0 }
     function Get-DoctorLastWakeUtc { return $null }
+    function Set-DoctorSystemClock { param([datetime]$Utc) return $false }   # the clock of the PC running the tests never changes
     function Stop-DoctorMonitorService { param([string]$Name, [int]$Seconds = 30) return $true }
 }
 

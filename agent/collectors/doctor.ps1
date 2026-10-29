@@ -10,6 +10,8 @@
 # limit), and wmi_hangs_24h = how many in the last 24 hours. Both are there even when Orbit Doctor has not run.
 # Agent 0.7.9 (request 171) adds monitor_hung_24h: how often Orbit Doctor restarted a hung monitor (Running, but no
 # collector for 10 minutes) in the last 24 hours, and monitor_hung_last_at: the last of those restarts.
+# It also adds clock_skew_seconds (Orbit Doctor's last measure of this PC's clock against the Orbit server's, signed:
+# positive = this PC is behind) and clock_fixed_at (when the doctor last put the clock right), both null until known.
 param([string]$StateFile)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
@@ -75,4 +77,11 @@ try {
             $_ -and [datetime]::TryParse([string]$_, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$t) -and $t -ge $since }).Count
     }
 } catch { }
-ConvertTo-Json -InputObject $out -Depth 5 -Compress
+$out.clock_skew_seconds = $null; $out.clock_fixed_at = $null
+try {
+    if ($s -and ($ck = Get-DoctorItemProp $s 'clock')) {
+        $v = Get-DoctorItemProp $ck 'skew'
+        if ($null -ne $v -and "$v" -match '^-?\d+(\.\d+)?$') { $out.clock_skew_seconds = [Math]::Round([double]::Parse("$v", [Globalization.CultureInfo]::InvariantCulture), 1) }
+        $fx = [string](Get-DoctorItemProp $ck 'fixed_at'); if ($fx) { $out.clock_fixed_at = $fx }
+    }
+} catch { }ConvertTo-Json -InputObject $out -Depth 5 -Compress

@@ -26,7 +26,8 @@
                runs is restarted, twice at most, then reported (Repair remote control on the dashboard)
       install  an install that was cut off (update-state.json "pending") is finished from the local copy, or rolled back
                to the version before, even when no rollout is offered (after the market closes on a Trading PC)
-      clock    a clock far off the Orbit server's (5 minutes or more): w32tm /resync
+      clock    (0.7.9) Windows Time running; a clock more than 60 s off the Orbit server's: w32tm /resync, else set from
+               the Orbit server's time (sane, once an hour at most)
       wmi      a WMI that does not answer: its provider processes are stopped (the updater's own check)
     Never: a reboot, an action while an install runs, a change on a service a person disabled.
 #>
@@ -45,7 +46,7 @@ $script:DoctorHeartbeatName = 'collector-heartbeat'
 $script:DoctorBackoffMinutes = @(15, 60, 240, 1440)
 $script:DoctorKeepRecords = 20
 $script:DoctorOfficeServers = @('192.168.5.67', '192.168.72.67')
-$script:DoctorSkewSeconds = 300
+$script:DoctorSkewSeconds = 60   # agent 0.7.9: was 300; the server calls a PC silent at 180 s
 $script:DoctorResumeTries = 2
 $script:DoctorRemoteHeals = 2
 $script:DoctorPolicyFreshMinutes = 60
@@ -86,7 +87,7 @@ function Write-DoctorLogOnce {
 function New-DoctorState {
     return @{ checks = @{}; repairs = @(); reported = @(); quiet = @{}; trading_seen = $false; install_run = $null
         mesh = @{ down_runs = 0; heals = 0; last_heal_at = $null; stuck = $false }; monitor = @{ stopped_at = $null }
-        hung = @{ times = @(); last_restart_at = $null; cap_event_at = $null }
+        hung = @{ times = @(); last_restart_at = $null; cap_event_at = $null }; clock = @{ skew = $null; measured_at = $null; fixed_at = $null; set_at = $null }
         last_run_at = $null; last_result = $null; version = $null }
 }
 
@@ -100,7 +101,7 @@ function Read-DoctorState {
         if ($c) { foreach ($p in $c.PSObject.Properties) { $s.checks[$p.Name] = ConvertTo-OrbitStateTable $p.Value } }
         $s.repairs = @(Get-Prop $o 'repairs' | Where-Object { $null -ne $_ })
         $s.reported = @(Get-Prop $o 'reported' | Where-Object { $null -ne $_ })
-        foreach ($n in @('quiet', 'mesh', 'monitor', 'hung')) { $v = Get-Prop $o $n; if ($v) { $t = ConvertTo-OrbitStateTable $v; foreach ($k in $t.Keys) { $s[$n][$k] = $t[$k] } } }
+        foreach ($n in @('quiet', 'mesh', 'monitor', 'hung', 'clock')) { $v = Get-Prop $o $n; if ($v) { $t = ConvertTo-OrbitStateTable $v; foreach ($k in $t.Keys) { $s[$n][$k] = $t[$k] } } }
         $ir = Get-Prop $o 'install_run'; if ($ir) { $s.install_run = ConvertTo-OrbitStateTable $ir }
         $s.trading_seen = [bool](Get-Prop $o 'trading_seen')
         foreach ($n in @('last_run_at', 'last_result', 'version')) { $s[$n] = Get-Prop $o $n }
@@ -177,7 +178,7 @@ function New-DoctorContext {
     $inst = Get-DoctorInstalled
     $port = 8443
     if ($inst -and ([string](Get-Prop $inst 'dashboard')) -match ':(\d{2,5})$') { $port = [int]$Matches[1] }
-    return @{ Installed = $inst; HttpsPort = $port; Key = $null; Ca = $null; OrbitReachable = $null; ServerDate = $null; TlsTimeInvalid = $false
+    return @{ Installed = $inst; HttpsPort = $port; Key = $null; Ca = $null; OrbitReachable = $null; OrbitIp = $null; ServerDate = $null; TlsTimeInvalid = $false
         Events = (New-Object System.Collections.ArrayList); NowUtc = [datetime]::UtcNow }
 }
 
@@ -520,14 +521,14 @@ function Invoke-DoctorCheckHosts {
     if ($cur) {
         $a = Test-DoctorOrbitAt -Ip $cur -Port $port
         Write-DoctorAnswer $a
-        if ($a.Ok) { $script:DoctorCtx.OrbitReachable = $true; return (New-DoctorResult 'ok' "orbit -> $cur answers") }
+        if ($a.Ok) { $script:DoctorCtx.OrbitReachable = $true; $script:DoctorCtx.OrbitIp = $cur; return (New-DoctorResult 'ok' "orbit -> $cur answers") }
     }
     foreach ($c in @(Get-DoctorOrbitCandidates | Where-Object { $_ -ne $cur })) {
         $a = Test-DoctorOrbitAt -Ip $c -Port $port
         Write-DoctorAnswer $a
         if ($a.Ok) {
             [void](Set-OrbitHostsLine -HostsFile $HostsFile -Ip $c -Why 'Orbit Doctor: Orbit answers here')
-            $script:DoctorCtx.OrbitReachable = $true
+            $script:DoctorCtx.OrbitReachable = $true; $script:DoctorCtx.OrbitIp = $c
             $was = if ($cur) { "pointed at $cur, which does not answer" } else { 'were missing' }
             return (New-DoctorResult 'repaired' "the Orbit names $was; they point at $c now (it answers as Orbit)")
         }
@@ -1081,9 +1082,21 @@ function Invoke-DoctorCheckInstall {
 }
 
 # ---------------------------------------------------------------- h. the clock and WMI
+# Agent 0.7.9 (request 171, DESKTOP-FK0LGJE): a clock 3 minutes slow with Windows Time stopped made the server think
+# the monitor was silent (Zabbix values carry the PC's time). The clock check now keeps the clock right:
+#   1. Windows Time (W32Time) is there, not disabled and running: a disabled or a stopped one is set to Automatic and
+#      started (Manual and running, the trigger start, is left as it is);
+#   2. the skew is measured against the Orbit server: 3 quick HTTPS requests to /api/health (pinned CA), each the
+#      server's Date header (+0.5 s: it has whole seconds) against the middle of its round trip; the median counts;
+#   3. more than 60 s off: w32tm /resync /rediscover (Windows' own time sources; the Orbit VM is no NTP server, so
+#      Windows' peers are never changed), measured again; still off (a trading-LAN PC has no internet): the clock is
+#      set from the Orbit server's time, only when that time looks right (year 2026 or later, at least 2 samples within
+#      5 s of each other, a move of 24 hours at most), at most once an hour, with the time before and after logged.
+# orbit.doctor reports clock_skew_seconds (the last measure, positive = this PC is behind) and clock_fixed_at.
 function Invoke-DoctorTimeResync {
-    # w32tm /resync (Windows Time asks its time source now). @{ Code; Out }. Tests replace it.
-    $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'System32\w32tm.exe'), '/resync'
+    # w32tm /resync /rediscover (Windows Time finds its sources again and syncs now; without /soft the correction is
+    # applied at once). @{ Code; Out }. Tests replace it.
+    $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'System32\w32tm.exe'), '/resync /rediscover'
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
@@ -1092,9 +1105,50 @@ function Invoke-DoctorTimeResync {
     return @{ Code = $p.ExitCode; Out = (([string]$o.Result + ' ' + [string]$e.Result) -replace '\s+', ' ').Trim() }
 }
 
+function Set-DoctorSystemClock {
+    # Sets this PC's clock (as SYSTEM). $true when it was set. Tests replace it.
+    param([datetime]$Utc)
+    try { [void](Set-Date -Date $Utc.ToLocalTime() -ErrorAction Stop); return $true } catch { return $false }
+}
+
+function Repair-DoctorTimeService {
+    # Windows Time must run: @{ Fixed; Failed; Note }.
+    $s = Get-OrbitServiceState -Name 'W32Time'
+    if (-not $s.Exists) { return @{ Fixed = $false; Failed = $true; Note = 'the Windows Time service (W32Time) is not installed' } }
+    if ([string]$s.Status -eq 'Running' -and $s.StartType -ne 'disabled') { return @{ Fixed = $false; Failed = $false; Note = $null } }
+    $found = "Windows Time was $($s.Status) ($($s.StartType))"
+    if ($s.StartType -ne 'auto') {
+        $r = Invoke-OrbitSc @('config', 'W32Time', 'start=', 'auto')
+        if ($r.Code -ne 0) { return @{ Fixed = $false; Failed = $true; Note = "$found; sc.exe could not set it to Automatic ($($r.Code): $($r.Out))" } }
+    }
+    if (-not (Start-OrbitService -Name 'W32Time')) { return @{ Fixed = $false; Failed = $true; Note = "$found; set to Automatic but it does not start" } }
+    return @{ Fixed = $true; Failed = $false; Note = "$found; set to Automatic and started" }
+}
+
+function Measure-DoctorClockSkew {
+    # @{ Skew (s, the median; positive = the server is ahead); Spread; Samples; ServerYear } from -Count requests to
+    # Orbit at -Ip, or $null when none answered with a time. Tests replace it.
+    param([string]$Ip, [int]$Port = $script:DoctorCtx.HttpsPort, [int]$Count = 3)
+    if (-not $Ip) { return $null }
+    $sk = @(); $year = 0
+    for ($i = 0; $i -lt $Count; $i++) {
+        $t0 = [datetime]::UtcNow
+        try { $a = Test-DoctorOrbitAt -Ip $Ip -Port $Port } catch { continue }
+        $t1 = [datetime]::UtcNow
+        if ([string]$a.Error -match 'NotTimeValid') { $script:DoctorCtx.TlsTimeInvalid = $true }
+        if (-not $a.Date) { continue }
+        $mid = $t0.AddTicks([long](($t1 - $t0).Ticks / 2))
+        $sk += ($a.Date.AddMilliseconds(500) - $mid).TotalSeconds
+        $year = $a.Date.Year
+    }
+    if ($sk.Count -eq 0) { return $null }
+    $s = @($sk | Sort-Object)
+    return @{ Skew = [Math]::Round([double]$s[[int][Math]::Floor($s.Count / 2)], 1); Spread = [Math]::Round([double]($s[-1] - $s[0]), 1); Samples = $s.Count; ServerYear = $year }
+}
+
 function Get-DoctorClockSkew {
-    # Seconds the Orbit server's clock is ahead of this PC's (negative: behind), or $null when there is nothing to
-    # compare with: the server's answer in this run, else the policy engine's last measure (fresh within an hour).
+    # The fallback when no fresh measure was possible: the server's answer in this run (hosts check), else the policy
+    # engine's last measure (fresh within an hour); seconds, or $null.
     $c = $script:DoctorCtx
     if ($c.ServerDate) { return [int][Math]::Round(($c.ServerDate - $c.ServerDateAt).TotalSeconds) }
     try {
@@ -1107,19 +1161,75 @@ function Get-DoctorClockSkew {
 }
 
 function Invoke-DoctorCheckClock {
-    $skew = Get-DoctorClockSkew
-    $why = $null
+    $c = $script:DoctorState.clock
+    $lim = $script:DoctorSkewSeconds
+    $svc = Repair-DoctorTimeService
+    $notes = @(); if ($svc.Note) { $notes += $svc.Note }
+    $ip = $script:DoctorCtx.OrbitIp
+    if (-not $ip) { try { $ip = Get-OrbitHostsIp -HostsFile $HostsFile } catch { } }
+    $measure = { if ($ip -and $script:DoctorCtx.Ca) { Measure-DoctorClockSkew -Ip $ip } else { $null } }
+    $note = { param($s) $c.skew = $s; $c.measured_at = Get-DoctorNowIso }
+    $text = { param($t) (@($notes) + @($t) | Where-Object { $_ }) -join '; ' }
+    $m = & $measure
+    $skew = if ($m) { $m.Skew } else { Get-DoctorClockSkew }
+    if ($null -eq $skew -and -not $script:DoctorCtx.TlsTimeInvalid) {
+        if ($svc.Failed) { return (New-DoctorResult 'failed' (& $text 'no server time to compare with now')) }
+        if ($svc.Fixed) { return (New-DoctorResult 'repaired' (& $text 'no server time to compare with now')) }
+        return (New-DoctorResult 'skipped' 'no server time to compare with now')
+    }
     if ($null -ne $skew) {
-        if ([Math]::Abs($skew) -lt $script:DoctorSkewSeconds) { return (New-DoctorResult 'ok' "$skew s off the Orbit server") }
-        $why = "this PC's clock is $skew s off the Orbit server's"
-    } elseif ($script:DoctorCtx.TlsTimeInvalid) {
-        $why = "Orbit's certificate is not valid at this PC's time (the clock is far off)"
-    } else { return (New-DoctorResult 'skipped' 'no server time to compare with now') }
+        & $note $skew
+        if ([Math]::Abs($skew) -le $lim) {
+            $t = "$skew s off the Orbit server"
+            if ($svc.Failed) { return (New-DoctorResult 'failed' (& $text $t)) }
+            if ($svc.Fixed) { return (New-DoctorResult 'repaired' (& $text $t)) }
+            return (New-DoctorResult 'ok' $t)
+        }
+        $why = "this PC's clock was $skew s off the Orbit server's"
+    } else { $why = "Orbit's certificate is not valid at this PC's time (the clock is far off)" }
+    # 1. Windows' own time sources.
+    $step = ''
     $r = Invoke-DoctorTimeResync
-    if ($r.Code -eq 0) { return (New-DoctorResult 'repaired' "$why; Windows Time synced the clock again (w32tm /resync)") }
-    return (New-DoctorResult 'failed' "$why; w32tm /resync failed ($($r.Code): $($r.Out)): check the PC's time source")
+    if ($r.Code -eq 0) {
+        $m2 = & $measure
+        if (-not $m2 -and -not $m) {
+            $c.fixed_at = Get-DoctorNowIso
+            return (New-DoctorResult 'repaired' (& $text "$why$step; Windows Time synced the clock again (w32tm /resync)"))
+        }
+        if ($m2) {
+            & $note $m2.Skew
+            if ([Math]::Abs($m2.Skew) -le $lim) {
+                $c.fixed_at = Get-DoctorNowIso
+                return (New-DoctorResult 'repaired' (& $text "$why$step; Windows Time synced it (w32tm /resync), now $($m2.Skew) s off"))
+            }
+            $m = $m2
+        }
+        $step = '; w32tm /resync did not bring it right (no time source reachable?)'
+    } else { $step = "; w32tm /resync failed ($($r.Code): $($r.Out))" }
+    # 2. The Orbit server's time.
+    if (-not $m) { return (New-DoctorResult 'failed' (& $text "$why$step; no fresh time from the Orbit server to set the clock from: check the PC's time source")) }
+    if ($m.ServerYear -lt 2026 -or $m.Samples -lt 2 -or $m.Spread -ge 5 -or [Math]::Abs($m.Skew) -gt 86400) {
+        return (New-DoctorResult 'failed' (& $text ("$why$step; the server's time does not look right (year {0}, {1} samples {2} s apart, {3} s off): the clock is left as it is" -f $m.ServerYear, $m.Samples, $m.Spread, $m.Skew)))
+    }
+    $last = ConvertTo-OrbitUtc $c['set_at']
+    if ($last -and $last -le [datetime]::UtcNow.AddMinutes(5) -and ([datetime]::UtcNow - $last).TotalMinutes -lt 60) {
+        return (New-DoctorResult 'failed' (& $text "$why$step; the clock was set from the Orbit server within the hour, not again"))
+    }
+    $before = [datetime]::UtcNow
+    $target = $before.AddSeconds($m.Skew)
+    $c.set_at = Get-DoctorNowIso
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    Write-DoctorLog ("clock: setting this PC's clock from the Orbit server's time: {0} -> {1} UTC ({2} s)" -f $before.ToString('yyyy-MM-dd HH:mm:ss', $inv), $target.ToString('yyyy-MM-dd HH:mm:ss', $inv), $m.Skew) 'WARN'
+    if (-not (Set-DoctorSystemClock -Utc $target)) { return (New-DoctorResult 'failed' (& $text "$why$step; setting the clock from the Orbit server failed")) }
+    $m3 = & $measure
+    Write-DoctorLog ("clock: now {0} UTC; {1}" -f [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', $inv), $(if ($m3) { "$($m3.Skew) s off the Orbit server" } else { 'not measured again' }))
+    if ($m3) {
+        & $note $m3.Skew
+        if ([Math]::Abs($m3.Skew) -gt $lim) { return (New-DoctorResult 'failed' (& $text "$why$step; set from the Orbit server's time, but still $($m3.Skew) s off")) }
+    }
+    $c.fixed_at = Get-DoctorNowIso
+    return (New-DoctorResult 'repaired' (& $text ("$why$step; set from the Orbit server's time ({0} -> {1} UTC)" -f $before.ToString('HH:mm:ss', $inv), $target.ToString('HH:mm:ss', $inv))))
 }
-
 function Invoke-DoctorCheckWmi {
     $st = Read-UpdState
     $r = Invoke-OrbitWmiCheck -State $st -NowUtc ([datetime]::UtcNow)

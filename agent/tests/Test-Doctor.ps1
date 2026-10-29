@@ -627,24 +627,77 @@ if ($Inner) {
     $r = Invoke-DoctorCheckInstall
     Write-T 'install: no local copy of either version -> failed, the marker is dropped (the updater tries again)' ($r.Status -eq 'failed' -and -not (Read-UpdState)['pending']) "$($r.Status) $($r.Detail)"
 
-    # ---------------------------------------------------------------- h. the clock and WMI
-    Reset-Doc
-    $script:DoctorCtx.ServerDate = [datetime]::UtcNow.AddSeconds(20); $script:DoctorCtx.ServerDateAt = [datetime]::UtcNow
+    # ---------------------------------------------------------------- h. the clock (agent 0.7.9) and WMI
+    # The real measure (3 requests through the stand-in): the median of the server's Date against each round trip.
+    Reset-Doc; $script:Answers = @{ '127.0.0.2' = $true }; $script:ServerDate = [datetime]::UtcNow.AddSeconds(177)
+    $mr = Measure-DoctorClockSkew -Ip '127.0.0.2'
+    $script:ServerDate = $null; $script:Answers = @{}
+    Write-T 'clock: the skew is the median of 3 requests to Orbit (Date header against the round trip)' ($mr -and $mr.Samples -eq 3 -and $mr.Skew -ge 176 -and $mr.Skew -le 179 -and
+        $mr.ServerYear -ge 2026 -and $mr.Spread -lt 2) "$($mr.Skew) s, $($mr.Samples) samples, spread $($mr.Spread)"
+    $script:SkewQ = New-Object System.Collections.ArrayList
+    function Measure-DoctorClockSkew { param([string]$Ip, [int]$Port = 0, [int]$Count = 3)
+        $script:Calls.Add('measure'); if ($script:SkewQ.Count -eq 0) { return $null }; $x = $script:SkewQ[0]; $script:SkewQ.RemoveAt(0); return $x
+    }
+    function M([double]$S, [int]$Year = 2026, [double]$Spread = 0.4, [int]$N = 3) { return @{ Skew = $S; Spread = $Spread; Samples = $N; ServerYear = $Year } }
+    function Set-Q { $script:SkewQ.Clear(); foreach ($x in $args) { [void]$script:SkewQ.Add($x) } }
+    $script:SetTo = $null
+    function Set-DoctorSystemClock { param([datetime]$Utc) $script:Calls.Add('setclock'); $script:SetTo = $Utc; return $true }
+    function Reset-Clock([string]$Status = 'Running', [string]$Start = 'manual') {
+        Reset-Doc; $script:DoctorCtx.OrbitIp = '127.0.0.2'; $script:SetTo = $null
+        [void]$script:Svc.Remove('W32Time'); if ($Status) { New-Svc 'W32Time' $Status $Start 'Windows Time' }
+    }
+    function Get-Count([string]$Like) { return @($script:Calls | Where-Object { $_ -like $Like }).Count }
+    Reset-Clock; Set-Q (M 20)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: 20 s off the server -> ok, no resync' ($r.Status -eq 'ok' -and $script:Calls -notcontains 'w32tm') "$($r.Status) $($r.Detail)"
-    $script:DoctorCtx.ServerDate = [datetime]::UtcNow.AddSeconds(900)
+    Write-T 'clock: Windows Time runs (Manual, trigger start) and 20 s off -> ok, nothing changed' ($r.Status -eq 'ok' -and (Get-Count 'w32tm') -eq 0 -and (Get-Count 'sc *') -eq 0 -and
+        (Get-Count 'setclock') -eq 0 -and $script:DoctorState.clock.skew -eq 20) "$($r.Status) $($r.Detail)"
+    Reset-Clock 'Stopped' 'manual'; Set-Q (M 20)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: 15 minutes off -> w32tm /resync' ($r.Status -eq 'repaired' -and $script:Calls -contains 'w32tm') "$($r.Status) $($r.Detail)"
-    $script:Resync = @{ Code = -2147023834; Out = 'The computer did not resync because no time data was available.' }
+    Write-T 'clock: Windows Time stopped (DESKTOP-FK0LGJE) -> set to Automatic and started' ($r.Status -eq 'repaired' -and $script:Calls -contains 'sc config W32Time start= auto' -and
+        $script:Calls -contains 'start W32Time' -and $script:Svc['W32Time'].Status -eq 'Running' -and $r.Detail -match 'Stopped \(manual\)') "$($r.Status) $($r.Detail)"
+    Reset-Clock 'Stopped' 'disabled'; Set-Q (M 5)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: the resync fails -> failed (back-off), the clock is never set by Orbit' ($r.Status -eq 'failed' -and $r.Detail -match 'time source') "$($r.Status)"
+    Write-T 'clock: Windows Time disabled -> set to Automatic and started' ($r.Status -eq 'repaired' -and $script:Svc['W32Time'].StartType -eq 'auto' -and $script:Svc['W32Time'].Status -eq 'Running') "$($r.Status) $($r.Detail)"
+    Reset-Clock $null; Set-Q (M 5)
+    $r = Invoke-DoctorCheckClock
+    Write-T 'clock: no Windows Time service -> failed (reported with back-off)' ($r.Status -eq 'failed' -and $r.Detail -match 'not installed') "$($r.Status) $($r.Detail)"
+    Reset-Clock; Set-Q (M 177) (M 0.4)
+    $r = Invoke-DoctorCheckClock
+    Write-T 'clock: 3 minutes slow -> w32tm /resync, measured again (0.4 s) -> repaired, the clock not set by Orbit' ($r.Status -eq 'repaired' -and (Get-Count 'w32tm') -eq 1 -and
+        (Get-Count 'setclock') -eq 0 -and $script:DoctorState.clock.skew -eq 0.4 -and $script:DoctorState.clock.fixed_at) "$($r.Status) $($r.Detail)"
+    Reset-Clock; Set-Q (M 177) (M 177) (M 0.3)
+    $t0 = [datetime]::UtcNow
+    $r = Invoke-DoctorCheckClock
+    $log = [IO.File]::ReadAllText((Join-Path $pd 'doctor\doctor.log'))
+    Write-T 'clock: the resync does not help (no internet) -> set from the Orbit server''s time (now + 177 s), before/after logged' ($r.Status -eq 'repaired' -and (Get-Count 'setclock') -eq 1 -and
+        $script:SetTo -and [Math]::Abs(($script:SetTo - $t0).TotalSeconds - 177) -lt 5 -and $script:DoctorState.clock.set_at -and $script:DoctorState.clock.skew -eq 0.3 -and
+        $log -match 'setting this PC''s clock from the Orbit server''s time' -and $log -match 'clock: now .* 0\.3 s off') "$($r.Status) $($r.Detail)"
+    $script:Calls.Clear(); Set-Q (M 177) (M 177)
+    $r = Invoke-DoctorCheckClock   # the same state: set less than an hour ago
+    Write-T 'clock: off again within the hour -> failed (back-off), the clock is not set again' ($r.Status -eq 'failed' -and (Get-Count 'setclock') -eq 0 -and $r.Detail -match 'within the hour') "$($r.Status) $($r.Detail)"
+    Reset-Clock; $script:Resync = @{ Code = -2147023834; Out = 'The computer did not resync because no time data was available.' }; Set-Q (M -150) (M 0.2)
+    $r = Invoke-DoctorCheckClock
     $script:Resync = @{ Code = 0; Out = 'ok' }
-    Reset-Doc; Set-PolicyState -Allowed $true -Skew 400
+    Write-T 'clock: the resync fails (2.5 min fast) -> set from the Orbit server''s time, backwards' ($r.Status -eq 'repaired' -and (Get-Count 'setclock') -eq 1 -and $script:SetTo -lt [datetime]::UtcNow.AddSeconds(-140)) "$($r.Status) $($r.Detail)"
+    $insane = @()
+    foreach ($case in @(@('server year 2020', (M 177 -Year 2020)), @('samples 9 s apart', (M 177 -Spread 9)), @('one sample only', (M 177 -N 1)), @('more than 24 hours', (M 90000)))) {
+        Reset-Clock; Set-Q $case[1] $case[1]
+        $rr = Invoke-DoctorCheckClock
+        if ($rr.Status -ne 'failed' -or (Get-Count 'setclock') -ne 0) { $insane += "$($case[0]): $($rr.Status) $($rr.Detail)" }
+    }
+    Write-T 'clock: a server time that does not look right (year < 2026, spread >= 5 s, one sample, > 24 h) -> failed, the clock never touched' ($insane.Count -eq 0) ($insane -join ' / ')
+    Reset-Clock; Set-Q (M 177) (M 177)
+    $script:DoctorState.clock.set_at = [datetime]::UtcNow.AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $rs = Invoke-DoctorChecks -Only @('clock'); $rs2 = Invoke-DoctorChecks -Only @('clock')
+    Write-T 'clock: set 10 minutes ago and off again -> failed, then the check waits (backoff)' ([string]$rs['clock'] -eq 'failed' -and [string]$rs2['clock'] -eq 'backoff' -and (Get-Count 'setclock') -eq 0) "$($rs['clock']) $($rs2['clock'])"
+    Reset-Clock; Set-PolicyState -Allowed $true -Skew 400
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: the policy engine''s fresh measure (400 s) counts when there was no server answer in this run' ($r.Status -eq 'repaired') "$($r.Status) $($r.Detail)"
-    Remove-PolicyState; Reset-Doc
+    Write-T 'clock: no fresh measure, the policy engine''s (400 s) counts -> w32tm /resync, never a clock set without a fresh server time' ($r.Status -eq 'repaired' -and (Get-Count 'w32tm') -eq 1 -and (Get-Count 'setclock') -eq 0) "$($r.Status) $($r.Detail)"
+    Remove-PolicyState; Reset-Clock
     $r = Invoke-DoctorCheckClock
     Write-T 'clock: nothing to compare with -> skipped' ($r.Status -eq 'skipped') "$($r.Status)"
+    Save-DoctorState
+    Write-T 'clock: the last measure and fix are kept in state.json' ((Read-DoctorState).clock.ContainsKey('skew')) ''
     $script:WmiOk = $false; Reset-Doc
     $r = Invoke-DoctorCheckWmi
     $r2 = Invoke-DoctorCheckWmi
@@ -669,7 +722,7 @@ if ($Inner) {
     $script:Tasks.Remove('Orbit Install')
     Write-T 'safety: an installer or updater process, or the install task running, also count as busy' ($b.Busy -and $b2.Busy) "$($b.Why) / $($b2.Why)"
     [IO.File]::WriteAllText($hostsPath, "127.0.0.2`torbit mesh.orbit zabbix.orbit n8n.orbit`t# orbit-agent (test)`r`n")
-    $script:Answers = @{ '127.0.0.2' = $true }; $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Running' 'auto' 'Orbit Monitor' $monImage
+    $script:Answers = @{ '127.0.0.2' = $true }; $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Running' 'auto' 'Orbit Monitor' $monImage; New-Svc 'W32Time' 'Running' 'manual' 'Windows Time'
     $script:Mesh = [ordered]@{ State = 'running'; StartType = 'auto'; Exe = (Join-Path $meshDir 'MeshAgent.exe') }; $script:Connected = $true
     Remove-Item -LiteralPath (Join-Path $pd 'doctor\state.json') -Force -ErrorAction SilentlyContinue
     $rc = Invoke-OrbitDoctor
@@ -841,16 +894,17 @@ try {
         repairs = @(1..12 | ForEach-Object { [ordered]@{ at = '2026-10-22T10:00:00Z'; check = 'files'; ok = $true; detail = "r$_" } })
         reported = @([ordered]@{ at = '2026-10-22T10:00:00Z'; check = 'monitor'; detail = 'disabled by OFFICE\amit' })
         mesh = [ordered]@{ stuck = $true }
+        clock = [ordered]@{ skew = -12.5; measured_at = '2026-10-22T10:00:00Z'; fixed_at = '2026-10-22T09:30:00Z'; set_at = $null }
         hung = [ordered]@{ times = @([datetime]::UtcNow.AddHours(-1).ToString('yyyy-MM-ddTHH:mm:ssZ'), [datetime]::UtcNow.AddHours(-30).ToString('yyyy-MM-ddTHH:mm:ssZ')); last_restart_at = '2026-10-22T09:00:00Z' } })))
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { $j = (& $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Agent 'collectors\doctor.ps1') -StateFile $state 2>$null) -join '' } finally { $ErrorActionPreference = $old }
     $o = $j | ConvertFrom-Json
-    Add-Result 'orbit.doctor: last run, checks, the waiting ones (back-off), the newest 10 repairs, what was only reported, remote stuck, hung-monitor restarts (24 h, last)' ($o.doctor -and $o.last_result -eq 'repaired' -and
+    Add-Result 'orbit.doctor: last run, checks, the waiting ones (back-off), the newest 10 repairs, what was only reported, remote stuck, hung-monitor restarts (24 h, last), clock skew and fix' ($o.doctor -and $o.last_result -eq 'repaired' -and
         $o.checks.hosts -eq 'failed' -and @($o.backoff).Count -eq 1 -and $o.backoff[0].check -eq 'hosts' -and $o.backoff[0].fails -eq 2 -and @($o.repairs).Count -eq 10 -and
         $o.repairs[-1].detail -eq 'r12' -and @($o.reported).Count -eq 1 -and $o.remote_stuck -eq $true -and $j.Length -lt 8000 -and
-        $o.monitor_hung_24h -eq 1 -and $o.monitor_hung_last_at -eq '2026-10-22T09:00:00Z') $j.Substring(0, [Math]::Min(160, $j.Length))
+        $o.monitor_hung_24h -eq 1 -and $o.monitor_hung_last_at -eq '2026-10-22T09:00:00Z' -and $o.clock_skew_seconds -eq -12.5 -and $o.clock_fixed_at -eq '2026-10-22T09:30:00Z') $j.Substring(0, [Math]::Min(160, $j.Length))
     try { $j2 = (& $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Agent 'collectors\doctor.ps1') -StateFile (Join-Path $Root 'none.json') 2>$null) -join '' } finally { $ErrorActionPreference = $old }
-    Add-Result 'orbit.doctor: before the first run -> doctor=false' (($j2 | ConvertFrom-Json).doctor -eq $false) $j2
+    Add-Result 'orbit.doctor: before the first run -> doctor=false, no clock values' (($j2 | ConvertFrom-Json).doctor -eq $false -and $null -eq ($j2 | ConvertFrom-Json).clock_skew_seconds) $j2
 
     # ------------------------------------------------------------ 7. wiring: conf, template, installer, updater, Live, package
     $conf = [IO.File]::ReadAllText((Join-Path $Agent 'zabbix\zabbix_agent2.d\orbit.conf'))
