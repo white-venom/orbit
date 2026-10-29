@@ -1,5 +1,5 @@
-58e11ba
-# The last version checked working on live (0.6.25, 26 Oct 2026 ~20:35: the deployed 58e11ba; health on the IP, MeshTls OK).
+faca5d5
+# The last version checked working on live (0.6.26, 29 Oct 2026: the deployed faca5d5; health on the IP, MeshTls OK).
 # The lead writes the new commit on the first line after each deploy is checked, then commits and pushes.
 # Once the secrets key change (request 48, ORBIT_ENCRYPTION_KEY) is live, only a commit at or after that release goes
 # here: an older one can't read the re-locked secrets (Orbit-Recover.ps1 then asks for a clear confirm).

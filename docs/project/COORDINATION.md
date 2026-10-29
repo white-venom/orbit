@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| orbit-e0 (lead) | Deploying 0.6.26 (`faca5d5`): quick monitor restart (#171), duplicate approval refused (#169) | 2026-10-29 |
+| — (free) | Last (orbit-e0, 29 Oct ~11:40): 0.6.26 deployed (`faca5d5`, merged to main) | 2026-10-29 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -84,6 +84,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-29 ~11:40 | orbit-e0 (lead) | **Live: 0.6.26** (`faca5d5`, no migration; backend 1,762 + the download-token load flake that passes alone, vitest 806, Playwright 286 + 2 load flakes that pass alone): quick monitor restart after 5 silent minutes (remote control untouched, 15 min apart, 12 a day; #171), approving a Pending duplicate of a PC already in Orbit refused (#169). It restarted DESKTOP-FK0LGJE at 11:43 by itself. Then found the real cause there: the PC clock is 2 min 57 s slow (W32Time stopped), so its values looked over 180 s old -> 0.6.27 (clock offset) + PC Helper 0.7.9 (Doctor keeps the clock right). PC Helper 0.7.8 signed by the user 10:56; the Setup page publish step failed (slow Vercel + a leftover temp folder), published by hand. Health OK, MeshTls OK. last-good = faca5d5. Live lock released. |
 | 2026-10-26 ~20:35 | orbit-e0 (lead) | **Live: 0.6.25** (`58e11ba`, no migration; backend 1,759, vitest 806, Playwright 288, run one suite at a time at low priority): "Use the new agent" and every sync drop a Pending placeholder whose Zabbix host belongs to an approved PC (#169, audited device.placeholder_dropped); Orbit Doctor card lists the WMI queries that hung (O141, for PC Helper 0.7.8). PRIYANSHU-IT-da5169 was approved by the admin at 10:27 (before the fix), so it stays until retired by hand (O142). Health OK, MeshTls OK. last-good = 58e11ba. Live lock released. |
 | 2026-10-26 | orbit-e0 (lead) | **Live: 0.6.24** (`ab76be7`, no migration; backend 1,755 + the outside-door test after the route move, vitest 806, Playwright 287 + the reports spec after its timing fix): "Old PC Helper (N)" on Devices with a table, Update per PC and Update all (#167; Update all skips trading PCs while the market is open and PCs on hold); the list is `GET /api/agent-updates/old-helpers` (the door test caught it first under /api/agent/, which is the PCs' outside door). Health OK, MeshTls OK, the list answers 401 without sign-in. last-good = ab76be7. Live lock released. |
 | 2026-10-26 ~08:25 | orbit-e0 (lead) | **Live: 0.6.23** (`f99b281`, no migration; backend 1,753 + a load flake that passes alone + a test fix (the Orbit walkthrough folder is not a product guide), vitest 798, Playwright 286): real antivirus screenshots and videos (360, K7, Avast; AVG partly; #139/#163) and the Antivirus guides page redesign (#168). Health OK, MeshTls OK, guide videos served. last-good = f99b281. Live lock released. |
