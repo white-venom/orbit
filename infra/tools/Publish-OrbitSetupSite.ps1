@@ -100,9 +100,13 @@ if (-not $SiteUrl) {
 Write-Host "Orbit Linux Setup: SHA-256 $($linux.Sha256); the page's command downloads it from $SiteUrl"
 
 # ---------------------------------------------------------------- stage the site
-$stageRoot = Join-Path $env:TEMP "orbit-setup-publish-$PID"
+# A fresh folder each run: a leftover one (an earlier publish that was stopped, a re-used process id) is never in the
+# way. Signing 0.7.8 on 29 Oct 2026 stopped here when a leftover folder of the same process id could not be removed.
+Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'orbit-setup-publish-*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+$stageRoot = Join-Path $env:TEMP ("orbit-setup-publish-$PID-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $stage = Join-Path $stageRoot $Project   # the folder name is the Vercel project name on the first deploy
-if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 $html = [IO.File]::ReadAllText((Join-Path $Site 'index.html'))
 $html = $html.Replace('{{VERSION}}', $version).Replace('{{SIZE}}', $size).Replace('{{SHA256}}', $sha)
@@ -150,7 +154,7 @@ function Invoke-Vercel([string[]]$VcArgs, [int]$TimeoutSec = 600) {
 }
 
 $scopeArgs = @(); if ($Scope) { $scopeArgs = @('--scope', $Scope) }
-$who = Invoke-Vercel (@('whoami') + $scopeArgs) 60
+$who = Invoke-Vercel (@('whoami') + $scopeArgs) 150   # Vercel sometimes needs over a minute (29 Oct 2026: 60 s ran out)
 if ($who.Code -ne 0 -or ($who.Out + $who.Err) -match 'No existing credentials|not logged in|Please run .vercel login') {
     throw ("Vercel is not logged in on this PC.`n" +
         "Run this once in a normal PowerShell window (it opens the browser to sign in):`n" +
