@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit restriction profiles</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--line:#e2e6ec;--text:#0f172a;--muted:#5b6678;--ok:#0f7a43;--okbg:#e7f6ee;--warn:#9a5b00;--warnbg:#fff4e0;--bad:#b42318;--badbg:#fde8e6;--head:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#0b111b;--card:#111926;--line:#223047;--text:#e6eaf0;--muted:#a6b0bf;--ok:#5fd39a;--okbg:#10291e;--warn:#f0b35a;--warnbg:#2b2112;--bad:#ff8a7d;--badbg:#2f1614;--head:#172131}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px 16px}
+main{max-width:1180px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px}
+p{margin:6px 0;color:var(--muted);max-width:80ch}
+.note{background:var(--warnbg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:14px 0}
+.note b{color:var(--warn)}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:14px}
+table{border-collapse:collapse;width:100%;min-width:860px}
+th,td{padding:9px 12px;border-top:1px solid var(--line);text-align:left;vertical-align:top}
+thead th{background:var(--head);border-top:0;font-size:13px;position:sticky;top:0}
+thead th small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+tbody th{font-weight:600;white-space:nowrap}
+tbody th small{display:block;font-weight:400;color:var(--muted);font-size:12px;white-space:normal;max-width:220px}
+.a,.b,.p{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12.5px;white-space:nowrap}
+.a{background:var(--okbg);color:var(--ok)}
+.b{background:var(--badbg);color:var(--bad)}
+.p{background:var(--warnbg);color:var(--warn)}
+h2{font-size:16px;margin:22px 0 6px}
+ul{margin:6px 0 0 18px;padding:0;max-width:80ch}
+li{margin:3px 0}
+footer{color:var(--muted);font-size:12px;margin-top:20px}
+</style>
+</head>
+<body>
+<main>
+<h1>Orbit restriction profiles</h1>
+<p>What each ready-made profile allows and blocks on a PC. A room, a branch or a single PC is given one profile; a PC follows the profile closest to it (its own, else its room's, else its branch's, else the default).</p>
+<div class="note"><b>Right now every profile is "Report only".</b> Nothing is actually blocked on any PC: Orbit only records what would be blocked (Control &rarr; Restrictions shows it). A block works only after a profile, or a single setting, is switched to "Enforce".</div>
+
+<div class="wrap">
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>IT (open)<small>IT staff</small></th>
+<th>Standard office<small>most PCs</small></th>
+<th>Back office / KYC<small>back office, KYC</small></th>
+<th>Dealer desk<small>trading PCs</small></th>
+<th>RDP servers / shared PCs<small>servers people work on</small></th>
+</tr>
+</thead>
+<tbody>
+<tr><th>Pendrive (USB)<small>USB pendrives and USB hard disks</small></th><td><span class="a">Allowed</span></td><td><span class="p">Read only</span></td><td><span class="p">Company (encrypted) pendrives only</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>CD / DVD</th><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Phone as storage<small>copying files to or from a phone by cable</small></th><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Autorun<small>programs starting by themselves from a USB or CD</small></th><td><span class="b">Off</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td></tr>
+<tr><th>Downloads<small>files from the internet</small></th><td><span class="p">Only malware blocked</span></td><td><span class="p">Programs blocked</span></td><td><span class="p">Programs blocked</span></td><td><span class="b">All blocked</span></td><td><span class="p">Programs blocked</span></td></tr>
+<tr><th>Uploads<small>sending files to websites</small></th><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span> (exchange and KRA portals)</td><td><span class="b">Blocked</span></td><td><span class="a">Allowed</span></td></tr>
+<tr><th>Copy-paste in Remote Desktop<small>between the PC and an RDP server</small></th><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="p">Text in only, nothing copied out</span></td></tr>
+<tr><th>PC drives in Remote Desktop<small>the PC's disks seen inside the RDP session</small></th><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Printers and devices in Remote Desktop</th><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Windows clipboard history<small>Win + V list of copied items</small></th><td><span class="a">Allowed</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td><td><span class="b">Off</span></td></tr>
+<tr><th>Remote tools<small>AnyDesk, TeamViewer and the like</small></th><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Office Wi-Fi only<small>no other Wi-Fi networks</small></th><td><span class="a">Any Wi-Fi</span></td><td><span class="p">Office Wi-Fi only</span></td><td><span class="p">Office Wi-Fi only</span></td><td><span class="p">Office Wi-Fi only</span></td><td><span class="a">Any Wi-Fi</span></td></tr>
+<tr><th>Phone internet (tethering)<small>internet through a phone by USB</small></th><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="a">Allowed</span></td></tr>
+<tr><th>Cloud drives<small>Google Drive, Dropbox, OneDrive</small></th><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td></tr>
+<tr><th>Mobile hotspot<small>the PC sharing its internet</small></th><td><span class="a">Allowed</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="b">Blocked</span></td><td><span class="a">Allowed</span></td></tr>
+<tr><th>Screen lock<small>locks when nobody uses the PC</small></th><td>after 15 minutes</td><td>after 10 minutes</td><td>after 10 minutes</td><td>after 30 minutes</td><td>never</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Where each profile is used now</h2>
+<ul>
+<li><b>Standard office:</b> the default for every PC; the head-office rooms, three branches, and the RDP servers.</li>
+<li><b>IT (open):</b> one branch.</li>
+<li><b>Back office / KYC, Dealer desk, RDP servers / shared PCs:</b> ready, not given to any room or PC yet.</li>
+<li><b>LAB-05 enforce test</b> and <b>Pilot blocks:</b> test profiles, not used by any office PC.</li>
+</ul>
+
+<h2>Words used</h2>
+<ul>
+<li><b>Allowed</b>: works as normal. <b>Blocked</b> / <b>Off</b>: not possible once enforced. <b>Read only</b>: files can be opened from a pendrive, nothing copied onto it.</li>
+<li><b>Report only</b>: nothing is stopped; Orbit writes down when someone does what the profile would block.</li>
+<li><b>Enforce</b>: the block really applies. Profiles are switched to Enforce one setting or one PC at a time, never all at once.</li>
+</ul>
+<footer>From the live Orbit settings, 29 Oct 2026. Control &rarr; Restrictions in the dashboard always shows the current state.</footer>
+</main>
+</body>
+</html>
