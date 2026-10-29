@@ -4,21 +4,22 @@
 
 ## Right now
 - **Live: 0.6.30** (`d0b5880`, 29 Oct): Control > Restrictions > Profiles > Compare, every profile side by side in plain words and colours (#174; no profile changed). Before: **0.6.29** (`2fc4bf7`, 29 Oct ~16:10): the dashboard by any office IP without a certificate warning (O143), a PC's new identity taken after Orbit's repair (O145). Before: **0.6.27** (`fea8f38`, 29 Oct ~12:42): PC clock offset learnt per host, so a slow PC clock no longer looks like missing monitoring (#171). **PC Helper 0.7.9 on main for the user's signing** (Doctor keeps the clock right + restarts a frozen monitor). PC Helper 0.7.8 signed 29 Oct (pilot stage). Before: **0.6.26** (`faca5d5`, 29 Oct ~11:40), **0.6.25** (`58e11ba`, 26 Oct ~20:35): a repaired PC can't sit on Pending twice (#169), Orbit Doctor WMI hangs line. Before: **0.6.24** (`ab76be7`, 26 Oct): "Old PC Helper (N)" button and table on Devices with Update per PC and Update all (#167). Before: **0.6.23** (`f99b281`, 26 Oct ~08:25): real antivirus screenshots + the Antivirus guides page redesign (#139, #168). Before: **0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
-- **PC Helper 0.7.7** signed by the user and rolling out to all PCs since 24 Oct 12:32 (no trading on Saturday): 6 PCs on 0.7.7; the office PCs that are off update when switched on. SERVER and PRIYANSHU-IT (0.2.6) need "Update to latest" again now that the repair works; WIN-LPVG9A2P1IB needs "Hold updates" (O126, O127).
-- **Finding from #139:** AVG blocks PowerShell commands even with the Orbit folders trusted (O128).
-- **Queued:** #165 one ORBIT_MAIN folder for all Orbit code, builds and installers (after 0.6.22).
-- **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82). Restrictions rebuild before Phase 5 (#160).
+- **PC Helper 0.7.9** signed 29 Oct and on 13 of 14 PCs that are on (SERVER, PRIYANSHU-IT, WIN-LPVG9A2P1IB included); DESKTOP-3M2L8UG (trading) after the MCX close; PCs that are off update when switched on (O21).
+- **AVG / Avast PowerShell finding:** on hold, no office PC runs them (O128); no code-signing certificate for now (O115).
+- **#165 ORBIT_MAIN:** done except the user's double-click on `ORBIT_MAIN\Move-Orbit-code-here.cmd` with VS Code and Claude closed (O130).
+- **Phase 3:** the pilot ended (every room on "Standard office", Report only). Restrictions rebuild (O120) **paused until the user says start**; the 4 sketch answers are recorded.
+- **Host memory:** the Orbit PC's commit limit was nearly full (a background pythonw, likely the NSE feed); the user told IT (O146).
 - **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `d0b5880` (0.6.30).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30.
 - **RAM:** cap 15 GB for our session today (24 Oct), up to 3 helpers.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
 
 ## Next steps
-1. PC Helper 0.7.9 is on 13 of 14 PCs on now (DESKTOP-3M2L8UG, a trading PC, after the close); next: O128 (AVG PowerShell, needs the code-signing decision O115) and the Restrictions rebuild before Phase 5 (O120).
-2. Watch 0.7.7 reach every PC; SERVER / PRIYANSHU-IT via "Update to latest" (repair fixed in 0.6.22).
-3. #165 the ORBIT_MAIN folder clean-up; then PC Helper 0.7.8 (O126) and the AVG PowerShell finding (O128).
-4. Restrictions rebuild (#160) before Phase 5; Phase 5 with Linux parity last.
-5. Then request 139 (antivirus), O75, the lab checks, firewall control after the firewall team's login, Phase 5 with Linux parity (#151) last, the final test (#121), then the security test (#149g).
+1. Restrictions rebuild (O120) when the user says start (fold in O118's "applies within a minute" note).
+2. Phase 5 (O48, O50, O94 Telegram), then Linux parity (O99–O104).
+3. The final campaign (#166): inventory O131 → devil's-advocate audit O132 → full end-to-end test O56 → overload / hack test O96 → fill gaps O133 → remove test data O57 → newcomer handbook O134.
+4. Small lead items any time: O95 merge `feature/149-ci`, O138 repair timeout false failure, O75 leftovers, the lab checks (O22–O32).
+5. Waiting on others: firewall logins (O49 → Phase 4 actions), switch SNMP (O52), cables 28.x / 75.x / 10.x (O71), trading-line checker (O53), outside check (O54).
 ## Earlier status notes (14 Oct and before; kept for history)
 - **Live now (14 Oct ~16:00): 0.6.0 (`2a406ce` = `main`, includes 0.5.0).** Migrations up to 0035 ran; MeshCentral pinned to 1.2.6 and restarted once. Checks: health 0.6.0 db ok on both host IPs; 6 pages 200; MeshLink OK (14 of 14 approved linked, 6 online); MeshTls OK; MeshCentral custom.js has the session picker. The outside door is **off** as planned (`Test-OrbitDoor.ps1`: only the 4 "door is on" checks fail; port 8444 drops everything without the door guard). The PC part of 0.6.0 waits for PC Helper 0.6.0 (signed 14 Oct 14:29; the user uploads it).
 - **14 Oct: release 0.6.0 (on branch `release/0.6.0`) = 0.5.0 + the next items; deployed 14 Oct ~16:00 (line above).** New in 0.6.0: the MeshCentral link fix with "Repair remote control" (T7, migration 0028), automatic updates, off by default (T1b, 0031), the Orbit names OrbitMonitor / "Orbit Remote" / "Orbit PC Helper" with a watchdog (T12), the live-updates leftovers (Linux push, lock / unlock per session 0034, Linux X11 copy-paste, details at registration), the outside door, built in-house and switched off until the firewall team forwards one port to this PC's 8444 (request 71, 0035), and the users-check fix for big RDP servers (request 96). Every item was audited (Opus) and re-checked or fixed by Sonnet helpers (`AUDIT.md` Batch 6). PC Helper **0.6.0** and Orbit Setup 0.6.0 are built, but **signing is blocked**: the signing passphrase failed twice on 14 Oct (a new signing key may be needed, then the 8 Orbit PCs need Orbit Setup once). Backups: private repo `white-venom/orbit-backups` created and the user saved the backup passphrase; the first upload and the nightly task come next. Open for the door: copy the root CA pin and guard secret in the door-on step; local programs on the host can reach the VM's 127.0.0.1:18444 (VirtualBox NAT). Checks on real PCs: `BEFORE-ROLLOUT.md` rows 36–40. The working rule from 14 Oct (request 97): one helper at a time, the model chosen per task.
@@ -80,21 +81,19 @@ Phase 1 closing items (waiting on the user / office; they run alongside Phase 2)
 7. Phase 1 demo.
 
 ## Waiting on the user / office
-*(Updated 22 Oct; the full list is `OPEN-ITEMS.md`. 19 Oct: done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the signing passphrase is not an Orbit task. The real-PC check: the user does it themselves, later; not an Orbit task (19 Oct).)*
+*(Updated 29 Oct; the full list is `OPEN-ITEMS.md`. 19 Oct: done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the signing passphrase is not an Orbit task. The real-PC check: the user does it themselves, later; not an Orbit task (19 Oct).)*
 
 | Item | Who | Needed for |
 |---|---|---|
-| **Sign and publish PC Helper 0.7.2** (O65) | User | The USB safety fix and the fixed blocks (request 141) reach the PCs |
-| **Orbit Host Guard** on this PC (O71): after the merge of `feature/host-guard`, an admin runs `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet` once | User (admin) | The office networks by cable (request 137) |
+| Double-click `ORBIT_MAIN\Move-Orbit-code-here.cmd` with VS Code and Claude closed (O130) | User | All Orbit code in one folder (request 165) |
+| Memory leak check of the big background pythonw (likely the NSE feed) with IT (O146) | User / IT | No more sudden freezes of this PC |
 | Real-PC checks of the blocks the lab VM can't prove: screen lock, RDP settings, Wi-Fi, CD/DVD, upload dialog (O82) | User | Phase 3 sign-off |
-| Automatic updates pilot list: DESKTOP-1SN61KF + ORBIT-LAB-02 / -05 / -07 + orbit-lab-lnx (the user's choice, 22 Oct; O12) | User | The PC Helper rollout |
-| SERVER (WIN-4MAVCETH9KR): after 15:30, device page → "Restart Orbit services", then "Update" (or a manual rollout of 0.7.1 to it) | User | SERVER gets PC Helper 0.7.1 (silent since 13 Oct) |
-| PRIYANSHU-IT: run Orbit Setup 0.7.1 on it once | User / IT | Its updates and the Phase 3 pilot policy |
-| DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 | User / IT | The pilot's downloads block |
+| **Add the 5 trading lines on the Lines page** (live has none): 22.1 and 71.1 with Check "From the Orbit server" (both answer); 28.1, 75.1, 10.1 wait for a PC on those networks or their cables (O53) | User | Line uptime and the monthly line report |
+| Automatic updates pilot list for the next release: 2 online office PCs that are not trading PCs (O12) | User | The next PC Helper rollout |
 | Optional live settings: Zabbix `psk-only` (once every PC shows PSK), 2-step login for super admins, delete the stale MeshCentral entries | User | Security before rollout |
 | Firewall facts: FortiGate / Sophos count, Sophos model, HA, admin login, which box is 192.168.5.1 (`PHASE4-PLAN.md` §8 q1; O49) | Firewall team | Firewall control, the Sophos panel |
 | FG-60F access (#72) and a read-only API login on 192.168.5.1, used from 192.168.5.67 inside only (O49) | Firewall team | The "IPs and ports" panel's data; testing firewall control (#54) |
-| One cable per office network into the Orbit PC, a fixed address without a gateway on each (O71). 22 Oct: the outside-door port-forward was refused; branches set aside (O51) | Firewall team | Office PCs on the other networks reach Orbit |
+| Cables for the remaining office networks 28.x, 75.x, 10.x into the Orbit PC, a fixed address without a gateway on each (O71; 22.x / 71.x / 25.x done and checked 29 Oct) | Firewall team / IT | Office PCs on the other networks reach Orbit |
 | Is there Active Directory? Are staff local admins? Branch → head-office link (VPN or RDP over a static IP)? | User / IT | Office-wide rollout, branch PCs |
 | Which other things to block in Phase 3; which software to install in bulk; may IT turn on wake-on-LAN on office PCs? | User / IT | Phase 3 groups, bulk install, wake-on-LAN |
 ## Requirements
@@ -137,6 +136,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-29 | Docs checked against main and live: 28 stale "building / testing / waiting" rows closed (each confirmed in the code or live), the queue, "Waiting on the user" and the day list brought up to date. Found: live has **no trading lines** (never added; the user adds them, O53); `feature/149-ci` still to merge (O95); O118's page note goes into the Restrictions rebuild. |
 | 2026-10-29 | **0.6.30 live** (`d0b5880`; backend 1,769, vitest 808, Playwright 287 + 1 load flake that passes alone): Restrictions > Profiles > Compare (#174). Health 0.6.30 on all 5 host IPs, MeshTls OK. |
 | 2026-10-23 | **0.6.19 live** (`3755077`, ~18:35); PC Helper 0.7.4 on main for signing (uninstall protection, Setup antivirus page + dashboard tick box, monitor side-step, swap retry, instant block status). |
 | 2026-10-23 | **0.6.18 live** (`dd13e64`, ~17:12): see COORDINATION log; restrictions Report only by default; PC specs + Antivirus columns; all 5 Orbit IPs answer by IP; 5.7 GB freed. 0.6.19 + PC Helper 0.7.4 built on release/0.7.4 for tests and the user's signing. |
