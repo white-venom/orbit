@@ -73,7 +73,7 @@ window.ORBIT_DAY_LIST = {
     'Try Remote on one PC (screen, terminal, files, Ctrl+Alt+Del): MeshCentral is on 1.3.0 since 19:56',
     'Read Desktop\\Orbit-Restrictions-Sketches.html and answer its 4 questions',
     'Lines page: switch the NSE Share India Airtel (192.168.22.1) and CNB Finwiz Airtel (192.168.71.1) lines to Check: From the Orbit server (it reaches both, 0% loss)',
-    'Sign PC Helper 0.7.9 (Agent updates > Upload release > Build and sign): Orbit Doctor keeps the PC clock right and restarts a frozen monitor; then Roll out after the market close',
+    'DESKTOP-FK0LGJE > Update to latest (PC Helper 0.7.9 fixes its clock); after 15:30: Agent updates > Automatic updates > Next stage now (0.7.9 to all PCs)',
     'Retire PRIYANSHU-IT-da5169 on its page (approved by hand on 26 Oct; the real PRIYANSHU-IT keeps its data)',
     'Close VS Code and Claude, then double-click Downloads\\ORBIT_MAIN\\Move-Orbit-code-here.cmd',
     'Retry the 22.x PC install with Orbit Setup 0.7.7 (pause 360 first)'
