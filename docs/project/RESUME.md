@@ -27,11 +27,13 @@ the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python31
 - Commit as `white-venom <kansalsujeetdps@gmail.com>`, plain messages, never mention Claude; push after every commit.
 
 ## Live now
-**Server 0.6.15** (`f7d9489`, 22 Oct ~17:00; main has it plus docs). **PC Helper 0.7.2** signed 22 Oct from the dashboard's Signing tab (the Orbit Signer on this PC is paired once; the pairing command uses `https://orbit:8443`); used for new installs; the automatic run is at "All devices". **Recovery:** `Desktop\Orbit-Recover.cmd` (`infra\host\Orbit-Recover.ps1`); `infra\host\last-good.txt` = `f7d9489`. **Every open item: `OPEN-ITEMS.md`** (the only to-do list; `infra\tools\Test-OrbitOpenItems.ps1` checks it).
+**Server 0.6.30** (`d0b5880`, 29 Oct; main has it plus docs). **PC Helper 0.7.9** signed 29 Oct from the dashboard (Upload release → Build and sign; the Orbit Signer runs at the operator's logon), on 13 of 14 PCs that are on. **Recovery:** `Desktop\Orbit-Recover.cmd` (`infra\host\Orbit-Recover.ps1`); `infra\host\last-good.txt` = `d0b5880`. **Every open item: `OPEN-ITEMS.md`** (the only to-do list; `infra\tools\Test-OrbitOpenItems.ps1` checks it).
 
 ## How to deploy (the lead)
-1. In `..\Orbit-062` or `..\Orbit-0613` (both have a real `frontend\node_modules`; a junction makes vite refuse files): `git checkout -b release/<v> origin/main`, merge the
-   branches, raise `backend/app/__init__.py`, push.
+1. A worktree under `Downloads\ORBIT_MAIN\work\` (`git worktree add ... -b release/<v> origin/main`; link
+   `frontend\node_modules` and `backend\.venv` to the main folder's with junctions and set `$env:ORBIT_FS_LOOSE=1`
+   for vitest / Playwright), merge the branches, raise `backend/app/__init__.py`, push. Afterwards remove the
+   junctions (`cmd /c rmdir`) before `git worktree remove`.
 2. Full suites: backend `.venv\Scripts\python.exe -m pytest -n 8 --dist loadfile -q -p no:cacheprovider` (below-normal
    priority, ~22 min; skip only when no backend file changed since the last full run), then `npx tsc -b --noEmit`,
    `npx vitest run`, `npx playwright test` (~25 min). **Two browser runs can go side by side** in two folders with
@@ -46,23 +48,18 @@ the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python31
   (`ConvertTo-SecureString` of `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi`), never on a command line.
 
 ## In progress
-- Server **0.6.16** on `feature/0.6.16` (worktree `..\Orbit-062`): full suites, then deploy.
-- PC Helper **0.7.3** on `feature/doctor` (worktree `..\Orbit-f`): lab check, then the user signs.
-- The 0.7.2 rollout (stage all). WIN-LPVG9A2P1IB: OrbitMonitor won't start (follow up after 0.6.16).
+- Nothing building. Restrictions rebuild (O120) paused until the user says start; then Phase 5, Linux parity, the
+  final campaign (#166). `feature/149-ci` (GitHub checks) still to merge (O95).
 
 ## Waiting on the user
-*(Updated 22 Oct. The full list is `OPEN-ITEMS.md`; these are the user's main steps, with their O-numbers.)*
-- **Sign and publish PC Helper 0.7.2** (O65): the USB safety fix and the fixed blocks of request 141 are in it.
-- **Orbit Host Guard** on this PC (O71, request 137): after the lead merges `feature/host-guard`, an admin runs
-  `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet` once (~2 min, no restart, no network drop).
+*(Updated 29 Oct. The full list is `OPEN-ITEMS.md`; these are the user's main steps, with their O-numbers.)*
+- **Add the 5 trading lines** on the Lines page (O53; live has none): 192.168.22.1 and 192.168.71.1 with Check
+  "From the Orbit server" (both answer); 28.1, 75.1, 10.1 need a PC on those networks or their cables.
+- **Move the code into ORBIT_MAIN** (O130): close VS Code and Claude, double-click `ORBIT_MAIN\Move-Orbit-code-here.cmd`.
 - **Real-PC checks of the blocks** the lab VM can't prove (O82): screen lock, RDP settings on an RDP server, office
-  Wi-Fi only, a real CD/DVD, the upload dialog; after 0.7.2 is on those PCs.
-- Automatic updates pilot list (O12): DESKTOP-1SN61KF + ORBIT-LAB-02 / -05 / -07 + orbit-lab-lnx (the user's choice,
-  22 Oct); set on the dashboard (Admin → Agent updates → Automatic updates).
-- **SERVER (WIN-4MAVCETH9KR):** its updater has been silent since 13 Oct (still PC Helper 0.2.6). After 15:30:
-  device page → "Restart Orbit services", then "Update"; if it still doesn't move, a manual rollout of 0.7.1 to SERVER.
-- **PRIYANSHU-IT:** its updater never checked in (no policy, no updates): run Orbit Setup 0.7.1 on it once.
-- **DESKTOP-I0ICHHL:** 360 Total Security blocks the downloads policy: add Orbit to 360's trusted list or remove 360.
+  Wi-Fi only, a real CD/DVD, the upload dialog.
+- Automatic updates pilot list for the next release (O12): 2 online office PCs that are not trading PCs.
+- IT: the memory of the big background program (likely the NSE feed) on this PC (O146; the user told IT 29 Oct).
 - Own live settings (optional): Zabbix `psk-only` (once every PC shows PSK), 2-step login for the dashboard's super
   admins, delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, the second ORBIT-LAB-02).
 
@@ -71,9 +68,8 @@ the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python31
   192.168.5.1) and who manages the firewall (O49).
 - FG-60F access (request 72) and a read-only API login on 192.168.5.1, used from 192.168.5.67 inside only: the "IPs
   and ports" panel shows data only then, and firewall control (#54) can be tested only then (O49).
-- **The office networks by cable into the Orbit PC** (O71, request 137): one cable per office network, a fixed
-  address without a gateway on each new card. (22 Oct: the outside-door port-forward was refused, "no internet
-  exposure"; the office networks come by cable instead, and the branches are set aside, not dropped: O51.)
+- **The remaining office networks by cable into the Orbit PC** (O71): 28.x, 75.x, 10.x (22.x, 71.x, 25.x are in,
+  Host Guard installed 23 Oct, all 5 host IPs checked 29 Oct). Branches set aside, not dropped (O51).
 
 ## Gotchas
 - Playwright needs a real `frontend\node_modules` (vite refuses a junction: font 403s); build in `..\Orbit-062`.
