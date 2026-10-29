@@ -694,10 +694,16 @@ def device_state(
 ) -> tuple[str, str | None]:
     """(state, target_version) for the admin table."""
     target = rollout.version.version if rollout is not None else None
+    # A mismatch is shown even when no check ever got through (O145, PRIYANSHU-IT 29 Oct 2026: it showed as "not
+    # checking in", so the Reset identity button never appeared).
+    if (
+        row is not None
+        and row.identity_mismatch_at is not None
+        and (row.last_check_at is None or as_utc(row.identity_mismatch_at) >= as_utc(row.last_check_at))
+    ):
+        return "identity_mismatch", target
     if row is None or row.last_check_at is None:
         return "not_checking_in", target
-    if row.identity_mismatch_at is not None and as_utc(row.identity_mismatch_at) >= as_utc(row.last_check_at):
-        return "identity_mismatch", target
     if rollout is None:
         return "no_rollout", None
     if current is not None and compare_versions(current, target or "") == 0:
