@@ -58,6 +58,7 @@ import { RangeSwitch } from '@/components/data-usage'
 import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
 import { SiteListEditor } from '@/components/site-list-editor'
 import { ProgramListEditor } from '@/components/program-list-editor'
+import { ProfileCompare } from '@/components/profile-compare'
 import { ExportButton } from '@/components/export/export-button'
 import { useExportFilters } from '@/lib/export/page-filters'
 
@@ -231,6 +232,15 @@ function ProfilesTab({ summary }: { summary: RestrictionsSummary | undefined }) 
       if (!isStepUpCancelled(e)) toast.error(errorText(e))
     },
   })
+  // Request 174: the same profiles side by side (?view=compare), read-only.
+  const [params, setParams] = useSearchParams()
+  const view = params.get('view') === 'compare' ? 'compare' : 'cards'
+  const setView = (v: 'cards' | 'compare') => {
+    const next = new URLSearchParams(params)
+    if (v === 'compare') next.set('view', 'compare')
+    else next.delete('view')
+    setParams(next, { replace: true })
+  }
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   if (!q.data || !catalog)
     return (
@@ -245,13 +255,31 @@ function ProfilesTab({ summary }: { summary: RestrictionsSummary | undefined }) 
         <p className="text-sm text-muted">
           {canEdit ? 'Super admins edit profiles: they reach every PC that uses them.' : 'Only super admins can change profiles.'}
         </p>
-        {canEdit ? (
-          <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-            New profile
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-border p-0.5" role="group" aria-label="How to show the profiles">
+            {(['cards', 'compare'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={view === v}
+                onClick={() => setView(v)}
+                className={
+                  view === v ? 'rounded px-2.5 py-1 text-sm font-medium bg-surface-2 text-text' : 'rounded px-2.5 py-1 text-sm text-muted hover:text-text'
+                }
+              >
+                {v === 'cards' ? 'Cards' : 'Compare'}
+              </button>
+            ))}
+          </div>
+          {canEdit && view === 'cards' ? (
+            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+              New profile
+            </Button>
+          ) : null}
+        </div>
       </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      {view === 'compare' ? <ProfileCompare catalog={catalog} profiles={q.data.items} /> : null}
+      <div className={view === 'compare' ? 'hidden' : 'grid grid-cols-1 gap-4 xl:grid-cols-2'}>
         {q.data.items.map((p) => (
           <Card key={p.id}>
             <CardHeader

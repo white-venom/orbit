@@ -547,6 +547,28 @@ export function durationLabel(minutes: number): string {
   return m ? `${hours} ${m} min` : hours
 }
 
+/** How open a profile value is, for the colours of the compare table (request 174): open = works as normal, limited =
+ * partly blocked, blocked = not possible once enforced, neutral = not set / a number. */
+export type ValueTone = 'open' | 'limited' | 'blocked' | 'neutral'
+export function valueTone(key: string, s: ProfileSetting | undefined): ValueTone {
+  if (!s || s.mode === 'off') return 'neutral'
+  if (key === 'screen_lock') return s.value === 'off' ? 'open' : 'neutral'
+  if (key === 'wifi_office_only') return s.value === 'on' ? 'limited' : 'open'
+  if (s.value === 'allowed' || s.value === 'any') return 'open'
+  if (s.value === 'blocked' || s.value === 'block_all' || s.value === 'off') return 'blocked'
+  return 'limited'
+}
+
+/** The settings whose value or mode differ between the given profiles (the compare table's "Only differences"). */
+export function differingKeys(catalog: CatalogSetting[], profiles: Profile[]): Set<string> {
+  const out = new Set<string>()
+  for (const c of catalog) {
+    const seen = new Set(profiles.map((p) => { const s = p.settings[c.key]; return s && s.mode !== 'off' ? `${s.mode}|${s.value}` : 'off' }))
+    if (seen.size > 1) out.add(c.key)
+  }
+  return out
+}
+
 /** A profile setting in words: "Enforce: Read only", "Report only: Block programs", "Off". */
 export function settingSummary(catalog: CatalogSetting[] | undefined, key: string, s: ProfileSetting | undefined): string {
   if (!s || s.mode === 'off') return 'Off'
