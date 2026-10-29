@@ -92,6 +92,28 @@ test.describe('restrictions', () => {
     await bothThemes(page, 'restrictions profiles')
     await at375(page, 'restrictions profiles')
 
+    // Request 174: Compare puts the profiles side by side (in the URL); "Only settings that differ" and the search
+    // shorten the table; a profile can be left out.
+    await page.getByRole('button', { name: 'Compare', exact: true }).click()
+    await expect(page).toHaveURL(/view=compare/)
+    const cmp = page.getByRole('table', { name: 'Profiles compared' })
+    await expect(cmp).toBeVisible()
+    await expect(cmp.getByRole('columnheader', { name: /^Standard office/ })).toBeVisible()
+    const cmpRows = cmp.locator('tbody tr')
+    const all = await cmpRows.count()
+    expect(all).toBeGreaterThan(5)
+    await page.getByText(/^Only settings that differ/).click()
+    expect(await cmpRows.count()).toBeLessThanOrEqual(all)
+    await page.getByText(/^Only settings that differ/).click()
+    await page.getByRole('textbox', { name: 'Search a setting' }).fill('screen')
+    await expect(cmpRows).toHaveCount(1)
+    await page.getByRole('textbox', { name: 'Search a setting' }).fill('')
+    await bothThemes(page, 'restrictions profiles compare')
+    await at375(page, 'restrictions profiles compare')
+    await screenshot(page, 'restrictions-profiles-compare')
+    await page.getByRole('button', { name: 'Cards', exact: true }).click()
+    await expect(page).not.toHaveURL(/view=compare/)
+
     // Assignments: the tree with each one's effective profile.
     await page.getByRole('tab', { name: 'Assignments' }).click()
     await settle(page)

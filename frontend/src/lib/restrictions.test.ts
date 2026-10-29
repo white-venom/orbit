@@ -15,7 +15,10 @@ import {
   siteProblem,
   unlockChoices,
   valueLabel,
+  valueTone,
+  differingKeys,
   type CatalogSetting,
+  type Profile,
   type ProfileSetting,
 } from './restrictions'
 import { rightPhaseNote } from './staff'
@@ -34,6 +37,34 @@ const catalog: CatalogSetting[] = [
   { key: 'screen_lock', label: 'Screen lock', help: '', rdp_only: false, values: [{ value: 'off', label: 'No lock' }] },
   { key: 'wifi_office_only', label: 'Wi-Fi', help: '', rdp_only: false, values: [{ value: 'on', label: 'Office Wi-Fi only' }] },
 ]
+
+describe('the profile compare table (request 174)', () => {
+  const st = (mode: ProfileSetting['mode'], value: string): ProfileSetting => ({ mode, value, ssids: [] })
+  it('colours a value by how open it is', () => {
+    expect(valueTone('usb_storage', st('report', 'allowed'))).toBe('open')
+    expect(valueTone('usb_storage', st('report', 'read_only'))).toBe('limited')
+    expect(valueTone('usb_storage', st('enforce', 'blocked'))).toBe('blocked')
+    expect(valueTone('downloads', st('report', 'block_all'))).toBe('blocked')
+    expect(valueTone('downloads', st('report', 'block_programs'))).toBe('limited')
+    expect(valueTone('autorun', st('report', 'off'))).toBe('blocked')
+    expect(valueTone('wifi_office_only', st('report', 'on'))).toBe('limited')
+    expect(valueTone('wifi_office_only', st('report', 'off'))).toBe('open')
+    expect(valueTone('screen_lock', st('report', '10'))).toBe('neutral')
+    expect(valueTone('screen_lock', st('report', 'off'))).toBe('open')
+    expect(valueTone('usb_storage', st('off', 'blocked'))).toBe('neutral') // not set
+    expect(valueTone('usb_storage', undefined)).toBe('neutral')
+  })
+  it('finds the settings that differ between profiles', () => {
+    const p = (id: number, usb: ProfileSetting, lock: ProfileSetting) =>
+      ({ id, name: `P${id}`, settings: { usb_storage: usb, screen_lock: lock } }) as unknown as Profile
+    const a = p(1, st('report', 'allowed'), st('report', '10'))
+    const b = p(2, st('report', 'blocked'), st('report', '10'))
+    const c = p(3, st('enforce', 'allowed'), st('off', '5'))
+    expect([...differingKeys(catalog, [a, b])]).toEqual(['usb_storage'])
+    expect([...differingKeys(catalog, [a, c])].sort()).toEqual(['screen_lock', 'usb_storage']) // a mode change counts
+    expect(differingKeys(catalog, [a]).size).toBe(0)
+  })
+})
 
 describe('restrictions helpers', () => {
   it('counts down to the end of an unlock', () => {
