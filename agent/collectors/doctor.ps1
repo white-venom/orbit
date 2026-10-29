@@ -8,6 +8,8 @@
 # Invoke-OrbitWmi, C:\ProgramData\Orbit\wmi-hangs.jsonl), the newest 5 as [{at, collector, query, seconds, kind}]
 # (kind: hung = no answer by the hard deadline, the read was left behind; timeout = WMI itself gave up at the time
 # limit), and wmi_hangs_24h = how many in the last 24 hours. Both are there even when Orbit Doctor has not run.
+# Agent 0.7.9 (request 171) adds monitor_hung_24h: how often Orbit Doctor restarted a hung monitor (Running, but no
+# collector for 10 minutes) in the last 24 hours, and monitor_hung_last_at: the last of those restarts.
 param([string]$StateFile)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
@@ -24,6 +26,7 @@ function Get-DoctorItemProp {
 
 $out = [ordered]@{ doctor = $false; version = $script:OrbitVersion; last_run_at = $null; last_result = $null; engine = $null
     checks = [ordered]@{}; backoff = @(); repairs = @(); reported = @(); remote_stuck = $false; install_run = $null; checked_at = (Get-OrbitNowIso) }
+$s = $null
 try {
     if (Test-Path -LiteralPath $StateFile) {
         $s = [IO.File]::ReadAllText($StateFile) | ConvertFrom-Json
@@ -61,5 +64,15 @@ try {
     $out.wmi_hangs = @($hangs | Select-Object -Last 5 | ForEach-Object {
         [ordered]@{ at = [string](Get-DoctorItemProp $_ 'at'); collector = [string](Get-DoctorItemProp $_ 'collector'); query = [string](Get-DoctorItemProp $_ 'query')
             seconds = (Get-DoctorItemProp $_ 'seconds'); kind = [string](Get-DoctorItemProp $_ 'kind') } })
+} catch { }
+$out.monitor_hung_24h = 0; $out.monitor_hung_last_at = $null
+try {
+    if ($s -and ($hung = Get-DoctorItemProp $s 'hung')) {
+        $since = [datetime]::UtcNow.AddHours(-24)
+        $la = [string](Get-DoctorItemProp $hung 'last_restart_at'); if ($la) { $out.monitor_hung_last_at = $la }
+        $out.monitor_hung_24h = @(@(Get-DoctorItemProp $hung 'times') | Where-Object {
+            $t = [datetime]::MinValue
+            $_ -and [datetime]::TryParse([string]$_, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$t) -and $t -ge $since }).Count
+    }
 } catch { }
 ConvertTo-Json -InputObject $out -Depth 5 -Compress
