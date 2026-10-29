@@ -210,6 +210,8 @@ chmod 0755 /usr/local/bin/orbit-compose
 install -m 0755 "$INFRA_DIR/vm/orbit-mesh-hashcheck.sh" /usr/local/sbin/orbit-mesh-hashcheck
 # The fixed mesh.orbit certificate and key (root only; mounted read-only into Caddy)
 install -d -m 0700 "$ORBIT_HOME/mesh-cert"
+# The dashboard's by-IP certificate: every ORBIT_HOST_IPS address in one (O143; root only, read-only in Caddy)
+install -d -m 0700 "$ORBIT_HOME/ip-cert"
 
 # Secrets: create .env once; later runs only add keys that are new in .env.example.
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -299,6 +301,11 @@ MESH_STATE="$ORBIT_HOME/meshcentral/.applied"
 if [[ "$(env_get MESH_TLS_MODE)" == "file" ]] && ! [[ -s "$MESH_CERT_DIR/mesh.crt" && -s "$MESH_CERT_DIR/mesh.key" ]]; then
     warn "mesh.orbit certificate files are missing; Caddy uses its internal certificate until they are made again"
     env_set MESH_TLS_MODE internal
+fi
+IP_CERT_DIR="$ORBIT_HOME/ip-cert"
+if [[ "$(env_get IP_TLS_MODE)" == "file" ]] && ! [[ -s "$IP_CERT_DIR/ip.crt" && -s "$IP_CERT_DIR/ip.key" ]]; then
+    warn "the by-IP certificate files are missing; Caddy uses its internal certificates until they are made again"
+    env_set IP_TLS_MODE internal
 fi
 orbit-compose pull --ignore-buildable --quiet
 if [[ -f "$APP_DIR/backend/Dockerfile" ]]; then
@@ -415,8 +422,48 @@ mesh_apply() {
     return 1
 }
 
+# O143 (29 Oct 2026): the dashboard opened by IP. Behind the VM's NAT Caddy can't tell which host address a browser
+# dialled, so it served the 192.168.5.67 certificate for every address (a warning on 22.67, 25.67, 71.67, 72.67).
+# One certificate with every ORBIT_HOST_IPS address (signed by Caddy's root, like mesh.orbit's) fixes that; it is
+# renewed when the address list changes (a new office cable). Any problem keeps Caddy's own certificates.
+ip_tls_setup() {
+    local caddy_id ca_dir ips out rc=0 want got=""
+    ips="$(env_get ORBIT_HOST_IPS)"
+    [[ -n "$ips" ]] || { warn "by-IP certificate: ORBIT_HOST_IPS is empty"; return 1; }
+    caddy_id="$(orbit-compose ps -q caddy 2>/dev/null || true)"
+    [[ -n "$caddy_id" ]] || { warn "by-IP certificate: the caddy container is not running"; return 1; }
+    ca_dir="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$caddy_id")/caddy/pki/authorities/local"
+    [[ -s "$ca_dir/root.crt" && -s "$ca_dir/root.key" ]] || { warn "by-IP certificate: Caddy's root CA not found yet"; return 1; }
+    out="$(bash "$INFRA_DIR/vm/orbit-mesh-cert.sh" --ca-cert "$ca_dir/root.crt" --ca-key "$ca_dir/root.key" \
+        --out "$IP_CERT_DIR" --ips "$ips" --base ip 2>&1)" || rc=$?
+    printf '%s\n' "$out" | grep -v '^sha384:' | sed 's/^/   /'
+    [[ "$rc" == 0 || "$rc" == 3 ]] || { warn "the by-IP certificate could not be made (exit $rc)"; return 1; }
+    if [[ "$(env_get IP_TLS_MODE)" != "file" ]]; then
+        env_set IP_TLS_MODE file
+        info "Caddy: the dashboard by IP now uses one certificate for $ips (re-creating the caddy container)"
+        orbit-compose up -d --no-deps caddy || { warn "could not re-create caddy"; env_set IP_TLS_MODE internal; return 1; }
+    elif [[ "$rc" == 3 ]]; then
+        info "Caddy: new by-IP certificate, restarting caddy"
+        orbit-compose restart caddy >/dev/null || { warn "could not restart caddy"; return 1; }
+    fi
+    # The check a browser makes: no host name sent (default_sni), the certificate must be ours.
+    want="$(file_sha384 "$IP_CERT_DIR/ip.crt")"
+    for _ in $(seq 1 30); do
+        got="$(timeout 10 openssl s_client -connect 127.0.0.1:443 -noservername </dev/null 2>/dev/null \
+            | openssl x509 -noout -fingerprint -sha384 2>/dev/null | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f' || true)"
+        if [[ -n "$got" && "$got" == "$want" ]]; then info "Caddy serves the by-IP certificate for $ips"; return 0; fi
+        sleep 2
+    done
+    warn "Caddy does not serve the by-IP certificate (served: ${got:-nothing}); back to its own certificates"
+    env_set IP_TLS_MODE internal
+    orbit-compose up -d --no-deps caddy >/dev/null 2>&1 || true
+    return 1
+}
+
 log "mesh.orbit certificate and MeshCentral (agent certificate check)"
 mesh_tls_setup || warn "mesh.orbit keeps Caddy's internal certificate for now; agents still connect"
+log "the dashboard's by-IP certificate (every office address)"
+ip_tls_setup || warn "the dashboard by IP keeps Caddy's own certificates for now (a warning on the other office addresses)"
 mesh_apply || warn "MeshCentral may still use its old settings; re-run this script or: sudo orbit-compose restart meshcentral"
 if [[ "$(env_get MESH_TLS_MODE)" != "file" && "$hash_check" == "on" ]]; then
     warn "agent certificate check is on without the fixed certificate: remote-desktop tunnels may fail for a few minutes after each Caddy certificate renewal"

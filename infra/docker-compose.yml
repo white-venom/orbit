@@ -330,6 +330,9 @@ services:
       # internal = Caddy's own short-lived certificate for mesh.orbit; file = the fixed certificate in
       # /opt/orbit/mesh-cert (bootstrap.sh switches to file once it exists; docs/security-review.md, N1)
       MESH_TLS_MODE: ${MESH_TLS_MODE:-internal}
+      # internal = Caddy's own certificate per IP; file = one certificate for every ORBIT_HOST_IPS address in
+      # /opt/orbit/ip-cert (bootstrap.sh makes it and switches to file; O143: no warning on any office address)
+      IP_TLS_MODE: ${IP_TLS_MODE:-internal}
       ZABBIX_SITE_NAME: ${ZABBIX_SITE_NAME:-zabbix.orbit}
       N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}
     ports:
@@ -347,6 +350,8 @@ services:
       # Made and renewed by infra/vm/orbit-mesh-cert.sh (run by bootstrap.sh); MeshCentral reads the same
       # certificate back from Caddy (certUrl https://caddy:443/ in infra/meshcentral/config.json).
       - ${ORBIT_STATE_DIR:-/opt/orbit}/mesh-cert:/etc/caddy/mesh-cert:ro
+      # The dashboard's by-IP certificate (infra/vm/orbit-mesh-cert.sh --ips, run by bootstrap.sh).
+      - ${ORBIT_STATE_DIR:-/opt/orbit}/ip-cert:/etc/caddy/ip-cert:ro
       - ${ORBIT_UI_DIST:-/opt/orbit/src/frontend/dist}:/srv/orbit-ui:ro
       - caddy-data:/data
       - caddy-config:/config

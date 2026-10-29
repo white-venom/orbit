@@ -526,6 +526,58 @@ def test_agent_auth_tofu_and_reset(app_client: TestClient) -> None:
     assert c.post("/api/agent-updates/devices/999999/reset-identity").status_code == 404
 
 
+def test_a_new_identity_is_taken_once_right_after_orbits_repair(app_client: TestClient) -> None:
+    """O145 (PRIYANSHU-IT, 24-29 Oct 2026): the repair reinstalled the PC, its installer made a new update identity and
+    the server refused it for five days. Now: once, within REBIND_WINDOW of the PC's repair download; never again
+    after that, never without a repair, never an identity another PC uses."""
+    from app.models import AuditLog
+
+    c = app_client
+    dev = pick_device(c)
+    assert check(c, dev).status_code == 200  # the first identity
+    new = {"Authorization": "Orbit-Agent " + "c1" * 32}
+    newer = {"Authorization": "Orbit-Agent " + "c2" * 32}
+    # No repair: refused, and the Agent updates page shows the mismatch (with its Reset identity button).
+    assert check(c, dev, headers=new).json()["code"] == "agent_identity_mismatch"
+
+    def repair_download(ago: timedelta) -> None:
+        with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+            db.add(
+                AuditLog(
+                    at=utcnow() - ago,
+                    user_id=None,
+                    username="agent:repair-helper",
+                    action="agent.repair_helper_download",
+                    target_type="device",
+                    target_id=dev.id,
+                    detail={"version": "0.7.9", "job_id": 1},
+                    ip="",
+                )
+            )
+            db.commit()
+
+    repair_download(timedelta(hours=4))  # too long ago
+    assert check(c, dev, headers=new).status_code == 403
+    repair_download(timedelta(minutes=20))  # Orbit repaired it 20 minutes ago
+    assert check(c, dev, headers=new).status_code == 200  # the new identity is taken
+    assert check(c, dev).status_code == 403  # the old one no longer
+    assert check(c, dev, headers=newer).status_code == 403  # and only once per repair
+    rebound = [a for a in c.get("/api/audit").json()["items"] if a["action"] == "agent_update.identity_rebound"]
+    assert len(rebound) == 1 and rebound[0]["detail"]["hostname"] == dev.hostname
+
+
+def test_a_mismatch_shows_even_when_no_check_ever_got_through(app_client: TestClient) -> None:
+    """O145: PRIYANSHU-IT's very first check after the repair was refused, so it showed as "not checking in" and the
+    Reset identity button never appeared."""
+    with app_client.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = AgentUpdateStatus(device_id=1, secret_hash="x" * 64, checks=0)
+        row.identity_mismatch_at = utcnow()
+        assert au.device_state(row, None, "0.7.7")[0] == "identity_mismatch"
+        row.identity_mismatch_at = None
+        assert au.device_state(row, None, "0.7.7")[0] == "not_checking_in"
+        db.rollback()
+
+
 def test_unknown_device_and_bad_input(app_client: TestClient) -> None:
     c = app_client
     r = c.get("/api/agent/update-check", params={"device_key": "NOPE-123", "version": "0.2.0"}, headers=AUTH)

@@ -102,6 +102,19 @@
 	tls /etc/caddy/mesh-cert/mesh.crt /etc/caddy/mesh-cert/mesh.key
 }
 
+# TLS for the dashboard opened by IP, picked by IP_TLS_MODE (O143, 29 Oct 2026). Behind the VM's NAT Caddy can't see
+# which host address a browser dialled (it sends no name either), so default_sni picks one certificate for all of them:
+# "file" = one certificate whose names are every address in ORBIT_HOST_IPS (made and renewed by
+# infra/vm/orbit-mesh-cert.sh --ips, run by bootstrap.sh, in /opt/orbit/ip-cert); "internal" = Caddy's own certificate
+# for each IP (the default_sni one is served for every address: a warning on all but that one).
+(ip_tls_internal) {
+	tls internal
+}
+
+(ip_tls_file) {
+	tls /etc/caddy/ip-cert/ip.crt /etc/caddy/ip-cert/ip.key
+}
+
 # What users see while the backend restarts (a deploy): Caddy gets 502/503/504 from the proxy and answers for it.
 # /api/* gets 503 JSON with Retry-After (the dashboard's own code shows an "updating" card from it); any other path
 # gets a small self-contained page (no external files; the colours are frontend/src/styles/tokens.css) that polls
@@ -183,8 +196,7 @@
 	}
 }
 
-{$ORBIT_SITE_NAME}, {$ORBIT_HOST_IPS} {
-	import orbit_common
+(orbit_dashboard) {
 	import orbit_updating
 	# The dashboard is never framed (clickjacking on restart/firewall buttons).
 	# CSP: everything from this origin only. The theme script is a file (/theme-init.js), not inline.
@@ -230,6 +242,18 @@
 			file_server
 		}
 	}
+}
+
+{$ORBIT_SITE_NAME} {
+	import orbit_common
+	import orbit_dashboard
+}
+
+# The same dashboard by IP (https://192.168.5.67:8443, the other office addresses): one certificate for all of them.
+{$ORBIT_HOST_IPS} {
+	import ip_tls_{$IP_TLS_MODE:internal}
+	import orbit_headers
+	import orbit_dashboard
 }
 
 {$MESH_SITE_NAME} {

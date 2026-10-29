@@ -36,7 +36,8 @@ import os
 import re
 import secrets
 from collections.abc import Callable
-from typing import Annotated, BinaryIO, Literal
+from datetime import timedelta
+from typing import Annotated, Any, BinaryIO, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -49,15 +50,15 @@ from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import update_hold as uhold
 from .. import setup as orbit_setup
+from .. import update_hold as uhold
 from ..app_settings import get_setting, set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
-from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room, User
+from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, AuditLog, Branch, Device, Event, Room, User
 from ..pc_user import pc_user_name
-from ..timeutil import Ts, parse_ts, utcnow
+from ..timeutil import Ts, iso, parse_ts, utcnow
 
 log = logging.getLogger("orbit.agent_updates")
 
@@ -91,6 +92,60 @@ def _agent_secret(request: Request) -> str:
     if scheme.lower() != "orbit-agent" or not _SECRET_RE.match(value):
         raise ApiError(401, "agent_auth_required", "Send the agent's update identity (Authorization: Orbit-Agent <id>)")
     return value.lower()
+
+
+REBIND_WINDOW = timedelta(hours=3)
+
+
+def _rebind_after_repair(db: Any, device: Device, row: AgentUpdateStatus, digest: str) -> bool:
+    """O145 (PRIYANSHU-IT, 24-29 Oct 2026): Repair PC Helper reinstalls the PC, and the installer may make a new update
+    identity (a "copied PC" check); the server kept the old one and refused every update check after that. A new
+    identity is taken once when this PC fetched the installer through a repair Orbit made in the last REBIND_WINDOW
+    (its one-time download, audited as agent.repair_helper_download), no identity was taken since that download, and no
+    other device uses it. Audited as agent_update.identity_rebound."""
+    since = utcnow() - REBIND_WINDOW
+    download = db.scalar(
+        select(AuditLog.at)
+        .where(
+            AuditLog.action == "agent.repair_helper_download",
+            AuditLog.target_type == "device",
+            AuditLog.target_id == device.id,
+            AuditLog.at >= since,
+        )
+        .order_by(AuditLog.at.desc())
+        .limit(1)
+    )
+    if download is None:
+        return False
+    taken = db.scalar(
+        select(AuditLog.id)
+        .where(
+            AuditLog.action == "agent_update.identity_rebound",
+            AuditLog.target_type == "device",
+            AuditLog.target_id == device.id,
+            AuditLog.at >= download,
+        )
+        .limit(1)
+    )
+    if taken is not None:
+        return False
+    if device_identity.identity_owner(db, digest, device.device_key, device.id) is not None:
+        return False
+    row.secret_hash = digest
+    row.identity_mismatch_at = None
+    db.add(
+        AuditLog(
+            user_id=None,
+            username="Orbit (repair)",
+            action="agent_update.identity_rebound",
+            target_type="device",
+            target_id=device.id,
+            detail={"hostname": device.hostname, "repair_download_at": iso(download)},
+            ip="",
+        )
+    )
+    log.info("agent update identity of %s renewed after Orbit's repair at %s", device.hostname, iso(download))
+    return True
 
 
 def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, claim: bool = True) -> AgentUpdateStatus:
@@ -132,6 +187,8 @@ def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, cla
         db.add(row)
     elif row.secret_hash is None:
         row.secret_hash = digest
+    elif not hmac.compare_digest(row.secret_hash, digest) and _rebind_after_repair(db, device, row, digest):
+        pass  # O145: Orbit just repaired this PC and its installer made a new identity: taken once, audited
     elif not hmac.compare_digest(row.secret_hash, digest):
         row.identity_mismatch_at = utcnow()
         db.commit()
