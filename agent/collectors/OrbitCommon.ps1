@@ -6,7 +6,7 @@ Set-StrictMode -Version 2
 
 # Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
 # in the package. The fallback only matters for a copy without either file.
-$script:OrbitVersion = '0.7.8'
+$script:OrbitVersion = '0.7.9'
 foreach ($vf in @('version.txt', 'VERSION')) {
     try {
         $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
@@ -110,9 +110,54 @@ $script:OrbitWmiWorker = $null        # the background runspace the reads run on
 $script:OrbitWmiLogName = 'wmi-hangs.jsonl'
 $script:OrbitWmiLogMaxBytes = 32768   # about 200 lines; trimmed to the newest 60 when bigger
 $script:OrbitCollectorName = ''
+$script:OrbitCollectorPath = ''
 try {
     $cp = if ($MyInvocation.PSCommandPath) { $MyInvocation.PSCommandPath } else { [string]$MyInvocation.ScriptName }
-    if ($cp) { $script:OrbitCollectorName = [IO.Path]::GetFileNameWithoutExtension($cp) }
+    if ($cp) { $script:OrbitCollectorName = [IO.Path]::GetFileNameWithoutExtension($cp); $script:OrbitCollectorPath = [string]$cp }
+} catch { }
+
+# ---- The collector heartbeat (agent 0.7.9, request 171 layer 2) -----------------------------------------------
+# DESKTOP-FK0LGJE: Orbit Monitor (the Zabbix agent) froze every 25-60 minutes: its service stayed "Running" but it ran
+# no collector and sent nothing. Every collector the monitor starts writes "a collector ran now" to
+# C:\ProgramData\Orbit\collector-heartbeat (UTC time, seconds since Windows started, the collector's name), at most
+# once per 30 s across all collectors (the file's own time is looked at first, so most runs only read one timestamp:
+# well under a millisecond). Orbit Doctor's monitor_hung check (doctor\OrbitDoctor.Common.ps1) restarts a monitor that
+# stays "Running" while this file gets old. Only scripts in the collectors folder write it (the updater, Orbit Live,
+# the policy engine and the doctor load this file too), and not when ORBIT_NO_HEARTBEAT is set: Orbit Live and the
+# policy engine set it when they run a collector themselves, so only the monitor's own runs count. Never throws.
+$script:OrbitHeartbeatName = 'collector-heartbeat'
+$script:OrbitHeartbeatEverySec = 30
+
+function Write-OrbitHeartbeat {
+    # $true when the file was written now; $false when it was fresh enough, the data folder is not there (never made
+    # here) or the write failed (another collector writing at the same moment is fine: one of them wins).
+    param([string]$DataDir = (Get-OrbitDataDir), [switch]$Force)
+    try {
+        if (-not [IO.Directory]::Exists($DataDir)) { return $false }
+        $f = [IO.Path]::Combine($DataDir, $script:OrbitHeartbeatName)
+        $now = [datetime]::UtcNow
+        if (-not $Force) {
+            $fi = New-Object IO.FileInfo($f)
+            if ($fi.Exists) {
+                $age = ($now - $fi.LastWriteTimeUtc).TotalSeconds
+                if ($age -ge 0 -and $age -lt $script:OrbitHeartbeatEverySec) { return $false }
+            }
+        }
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $up = [Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency
+        $text = '{0} {1} {2}' -f $now.ToString('yyyy-MM-ddTHH:mm:ssZ', $inv), ([Math]::Round($up, 1)).ToString($inv), $script:OrbitCollectorName
+        [IO.File]::WriteAllText($f, $text, (New-Object Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+
+try {
+    if (-not $env:ORBIT_NO_HEARTBEAT -and $script:OrbitCollectorPath -and
+        [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($script:OrbitCollectorPath)) -ieq 'collectors' -and
+        $script:OrbitCollectorName -ine 'OrbitCommon' -and [Environment]::CommandLine -notmatch '(?i)\s-WuScan\b') {
+        # (-WuScan: the Windows Update scan task runs security.ps1 itself, every 6 hours: not the monitor's run.)
+        [void](Write-OrbitHeartbeat)
+    }
 } catch { }
 
 function Add-OrbitWmiHang {

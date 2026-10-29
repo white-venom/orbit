@@ -174,7 +174,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.7.8'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.7.9'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -1122,7 +1122,8 @@ function Get-DeviceKey {
     try {
         # PS 5.1 turns native stderr into error records; with 'Stop' that would abort, so relax it here.
         $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try { $out = @(& $PowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old }
+        $env:ORBIT_NO_HEARTBEAT = '1'   # 0.7.9: the installer's own run is not the monitor's heartbeat
+        try { $out = @(& $PowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old; Remove-Item Env:\ORBIT_NO_HEARTBEAT -ErrorAction SilentlyContinue }
         $j = (@($out | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
         $k = [string]$j.device_key
         if ($k) { $script:RawDeviceKey = $k.Trim() }   # exact identity for the update check (installed.json)

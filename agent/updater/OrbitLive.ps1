@@ -460,6 +460,7 @@ function Invoke-LiveUsbCollect {
     if (-not (Test-Path -LiteralPath $usb)) { return }
     $psi = New-Object Diagnostics.ProcessStartInfo $script:PowerShellExe, ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -KeepPending -NoSetup' -f $usb)
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['ORBIT_NO_HEARTBEAT'] = '1'   # agent 0.7.9: only the monitor's own collector runs count as its heartbeat
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
@@ -607,6 +608,7 @@ function Invoke-LiveCollectorText {
     if (-not (Test-Path -LiteralPath $ps1)) { return '' }
     $psi = New-Object Diagnostics.ProcessStartInfo $script:PowerShellExe, ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $ps1)
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['ORBIT_NO_HEARTBEAT'] = '1'   # agent 0.7.9: only the monitor's own collector runs count as its heartbeat
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
