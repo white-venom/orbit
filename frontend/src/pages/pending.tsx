@@ -42,6 +42,7 @@ const SKIP_REASON: Record<string, string> = {
   no_room: 'choose a room',
   not_pending: 'already approved',
   not_found: 'no longer exists',
+  same_pc: 'the same PC is already in Orbit (a second name after a repair); it leaves Pending by itself',
 }
 
 /** Where "Approve by name" would put the device, or why it can't: the codes must exist in Locations. */

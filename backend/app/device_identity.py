@@ -437,6 +437,26 @@ def drop_host_placeholders(db: Session, holder: Device, host_id: str | None, by:
     return names
 
 
+def same_pc_as(db: Session, device: Device) -> Device | None:
+    """The approved device that `device` (a Pending "ZABBIX-<name>" placeholder) already is: the one that uses the same
+    Zabbix host. Approving the placeholder would put the PC in Orbit twice (live 26 Oct 2026: PRIYANSHU-IT-da5169)."""
+    from .agent_details import PLACEHOLDER_PREFIX
+
+    if not device.zabbix_host_id or not device.device_key.startswith(PLACEHOLDER_PREFIX):
+        return None
+    return db.scalar(
+        select(Device)
+        .where(
+            Device.zabbix_host_id == device.zabbix_host_id,
+            Device.id != device.id,
+            Device.state == "approved",
+            ~Device.device_key.startswith(PLACEHOLDER_PREFIX),
+        )
+        .order_by(Device.id)
+        .limit(1)
+    )
+
+
 def settle_host_placeholders(db: Session) -> int:
     """Every approved device's host: its Pending placeholders go (drop_host_placeholders). Returns how many."""
     holders = db.scalars(
